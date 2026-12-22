@@ -80,10 +80,32 @@ test('rejects with AbortError if AbortSignal is already aborted', async () => {
 	assert.ok(end() < 30);
 });
 
-test('returns a promise that is resolved in a random range of time', async () => {
-	const end = timeSpan();
-	await rangeDelay(50, 150);
-	assert.ok(inRange(end(), {start: 30, end: 170}), 'is delayed');
+test('returns a promise that is resolved in a random range of time', async t => {
+	t.mock.timers.enable({apis: ['setTimeout']});
+
+	const assertResolvesAfter = async (randomValue, milliseconds) => {
+		const random = t.mock.method(Math, 'random', () => randomValue);
+		let result;
+		const promise = (async () => {
+			result = await rangeDelay(50, 150, {value: 'done'});
+		})();
+		random.mock.restore();
+
+		t.mock.timers.tick(milliseconds - 1);
+		// Lets every queued promise callback run before checking that nothing resolved early.
+		await new Promise(resolve => {
+			setImmediate(resolve);
+		});
+		assert.strictEqual(result, undefined);
+
+		t.mock.timers.tick(1);
+		await promise;
+		assert.strictEqual(result, 'done');
+	};
+
+	// Both ends of the random source map to both ends of the range.
+	await assertResolvesAfter(0, 50);
+	await assertResolvesAfter(0.9999, 150);
 });
 
 test('can create a new instance with fixed timeout methods', async () => {
