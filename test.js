@@ -1,89 +1,144 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import timeSpan from 'time-span';
-import inRange from 'in-range';
 import delay, {clearDelay, rangeDelay, createDelay} from './index.js';
 
-test('returns a resolved promise', async () => {
-	const end = timeSpan();
-	await delay(50);
-	assert.ok(inRange(end(), {start: 30, end: 70}), 'is delayed');
+// Replaces the global timers with a fake clock that only advances on `tick()`.
+const useFakeClock = t => {
+	t.mock.timers.enable({apis: ['setTimeout']});
+	return t.mock.timers;
+};
+
+// Tracks whether a promise has settled, after letting pending reactions run.
+const trackSettlement = promise => {
+	let isSettled = false;
+	(async () => {
+		await Promise.allSettled([promise]);
+		isSettled = true;
+	})();
+
+	return async () => {
+		await new Promise(resolve => {
+			setImmediate(resolve);
+		});
+		return isSettled;
+	};
+};
+
+test('returns a resolved promise', async t => {
+	const clock = useFakeClock(t);
+	const delayPromise = delay(50);
+	const isSettled = trackSettlement(delayPromise);
+
+	clock.tick(49);
+	assert.strictEqual(await isSettled(), false, 'is delayed');
+
+	clock.tick(1);
+	assert.strictEqual(await isSettled(), true);
+	await delayPromise;
 });
 
-test('able to resolve a falsy value', async () => {
-	assert.strictEqual(
-		await delay(50, {value: 0}),
-		0,
-	);
+test('able to resolve a falsy value', async t => {
+	const clock = useFakeClock(t);
+	const delayPromise = delay(50, {value: 0});
+
+	clock.tick(50);
+	assert.strictEqual(await delayPromise, 0);
 });
 
 test('delay defaults to 0 ms', async () => {
-	const end = timeSpan();
-	await delay();
-	assert.ok(end() < 30);
+	const scheduled = [];
+	const custom = createDelay({
+		clearTimeout() {},
+		setTimeout(callback, ms) {
+			scheduled.push({callback, ms});
+		},
+	});
+
+	const delayPromise = custom();
+	const isSettled = trackSettlement(delayPromise);
+
+	assert.strictEqual(scheduled.length, 1);
+	assert.strictEqual(scheduled[0].ms, 0);
+	assert.strictEqual(await isSettled(), false);
+
+	scheduled[0].callback();
+	assert.strictEqual(await isSettled(), true);
+	await delayPromise;
 });
 
-test('can clear a delayed resolution', async () => {
-	const end = timeSpan();
+test('delay without arguments resolves when its timer fires', async t => {
+	const clock = useFakeClock(t);
+	const delayPromise = delay();
+	const isSettled = trackSettlement(delayPromise);
+
+	assert.strictEqual(await isSettled(), false);
+
+	clock.tick(0);
+	assert.strictEqual(await isSettled(), true);
+	await delayPromise;
+});
+
+test('can clear a delayed resolution', async t => {
+	useFakeClock(t);
 	const delayPromise = delay(1000, {value: 'success!'});
+	const isSettled = trackSettlement(delayPromise);
 
 	clearDelay(delayPromise);
-	const success = await delayPromise;
 
-	assert.ok(end() < 30);
-	assert.strictEqual(success, 'success!');
+	// The clock never advances, so only clearing can have settled the promise.
+	assert.strictEqual(await isSettled(), true);
+	assert.strictEqual(await delayPromise, 'success!');
 });
 
-test('resolution can be aborted with an AbortSignal', async () => {
-	const end = timeSpan();
+test('resolution can be aborted with an AbortSignal', async t => {
+	useFakeClock(t);
 	const abortController = new AbortController();
+	const delayPromise = delay(1000, {signal: abortController.signal});
+	const isSettled = trackSettlement(delayPromise);
 
-	setTimeout(() => {
-		abortController.abort();
-	}, 1);
+	assert.strictEqual(await isSettled(), false);
+	abortController.abort();
 
-	await assert.rejects(
-		delay(1000, {signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
-
-	assert.ok(end() < 30);
+	assert.strictEqual(await isSettled(), true);
+	await assert.rejects(delayPromise, {name: 'AbortError'});
 });
 
-test('resolution can be aborted with an AbortSignal if a value is passed', async () => {
-	const end = timeSpan();
+test('resolution can be aborted with an AbortSignal if a value is passed', async t => {
+	useFakeClock(t);
 	const abortController = new AbortController();
+	const delayPromise = delay(1000, {value: 123, signal: abortController.signal});
+	const isSettled = trackSettlement(delayPromise);
 
-	setTimeout(() => {
-		abortController.abort();
-	}, 1);
+	assert.strictEqual(await isSettled(), false);
+	abortController.abort();
 
-	await assert.rejects(
-		delay(1000, {value: 123, signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
-
-	assert.ok(end() < 30);
+	assert.strictEqual(await isSettled(), true);
+	await assert.rejects(delayPromise, {name: 'AbortError'});
 });
 
-test('rejects with AbortError if AbortSignal is already aborted', async () => {
-	const end = timeSpan();
-
+test('rejects with AbortError if AbortSignal is already aborted', async t => {
+	useFakeClock(t);
 	const abortController = new AbortController();
 	abortController.abort();
 
-	await assert.rejects(
-		delay(1000, {signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
+	const delayPromise = delay(1000, {signal: abortController.signal});
+	const isSettled = trackSettlement(delayPromise);
 
-	assert.ok(end() < 30);
+	assert.strictEqual(await isSettled(), true);
+	await assert.rejects(delayPromise, {name: 'AbortError'});
 });
 
-test('returns a promise that is resolved in a random range of time', async () => {
-	const end = timeSpan();
-	await rangeDelay(50, 150);
-	assert.ok(inRange(end(), {start: 30, end: 170}), 'is delayed');
+test('returns a promise that is resolved in a random range of time', async t => {
+	const clock = useFakeClock(t);
+	const delayPromise = rangeDelay(50, 150);
+	const isSettled = trackSettlement(delayPromise);
+
+	clock.tick(49);
+	assert.strictEqual(await isSettled(), false, 'is delayed');
+
+	clock.tick(101);
+	assert.strictEqual(await isSettled(), true);
+	await delayPromise;
 });
 
 test('can create a new instance with fixed timeout methods', async () => {
