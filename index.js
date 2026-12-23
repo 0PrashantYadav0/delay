@@ -5,7 +5,7 @@ const clearMethods = new WeakMap();
 
 export function createDelay({clearTimeout: defaultClear, setTimeout: defaultSet} = {}) {
 	// We cannot use `async` here as we need the promise identity.
-	return (milliseconds, {value, signal} = {}) => {
+	return (milliseconds = 0, {value, signal} = {}) => {
 		if (signal?.aborted) {
 			return Promise.reject(signal.reason);
 		}
