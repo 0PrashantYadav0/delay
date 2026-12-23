@@ -1,13 +1,41 @@
+import process from 'node:process';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import timeSpan from 'time-span';
-import inRange from 'in-range';
 import delay, {clearDelay, rangeDelay, createDelay} from './index.js';
 
-test('returns a resolved promise', async () => {
-	const end = timeSpan();
-	await delay(50);
-	assert.ok(inRange(end(), {start: 30, end: 70}), 'is delayed');
+// A tick queued here runs after any already pending promise reactions.
+const flushMicrotasks = () => new Promise(resolve => {
+	process.nextTick(resolve);
+});
+
+// Reports whether the promise has resolved, without waiting for it.
+const trackResolution = promise => {
+	const state = {isResolved: false};
+
+	(async () => {
+		await promise;
+		state.isResolved = true;
+	})();
+
+	return state;
+};
+
+test('returns a resolved promise', async t => {
+	t.mock.timers.enable();
+
+	const delayPromise = delay(50);
+	const state = trackResolution(delayPromise);
+
+	await flushMicrotasks();
+	assert.strictEqual(state.isResolved, false);
+
+	t.mock.timers.tick(49);
+	await flushMicrotasks();
+	assert.strictEqual(state.isResolved, false);
+
+	t.mock.timers.tick(1);
+	assert.strictEqual(await delayPromise, undefined);
 });
 
 test('able to resolve a falsy value', async () => {
@@ -17,10 +45,16 @@ test('able to resolve a falsy value', async () => {
 	);
 });
 
-test('delay defaults to 0 ms', async () => {
-	const end = timeSpan();
-	await delay();
-	assert.ok(end() < 30);
+test('delay defaults to 0 ms', async t => {
+	t.mock.timers.enable();
+
+	const delayPromise = delay();
+	const state = trackResolution(delayPromise);
+
+	// The fake clock treats a 0 ms timer as due after 1 ms.
+	t.mock.timers.tick(1);
+	await flushMicrotasks();
+	assert.strictEqual(state.isResolved, true);
 });
 
 test('can clear a delayed resolution', async () => {
@@ -34,36 +68,29 @@ test('can clear a delayed resolution', async () => {
 	assert.strictEqual(success, 'success!');
 });
 
-test('resolution can be aborted with an AbortSignal', async () => {
-	const end = timeSpan();
+test('resolution can be aborted with an AbortSignal', async t => {
+	// The fake clock is never advanced, so only the abort can settle the delay.
+	t.mock.timers.enable();
 	const abortController = new AbortController();
+	const delayPromise = delay(1000, {signal: abortController.signal});
 
-	setTimeout(() => {
+	process.nextTick(() => {
 		abortController.abort();
-	}, 1);
+	});
 
-	await assert.rejects(
-		delay(1000, {signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
-
-	assert.ok(end() < 30);
+	await assert.rejects(delayPromise, {name: 'AbortError'});
 });
 
-test('resolution can be aborted with an AbortSignal if a value is passed', async () => {
-	const end = timeSpan();
+test('resolution can be aborted with an AbortSignal if a value is passed', async t => {
+	t.mock.timers.enable();
 	const abortController = new AbortController();
+	const delayPromise = delay(1000, {value: 123, signal: abortController.signal});
 
-	setTimeout(() => {
+	process.nextTick(() => {
 		abortController.abort();
-	}, 1);
+	});
 
-	await assert.rejects(
-		delay(1000, {value: 123, signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
-
-	assert.ok(end() < 30);
+	await assert.rejects(delayPromise, {name: 'AbortError'});
 });
 
 test('rejects with AbortError if AbortSignal is already aborted', async () => {
@@ -80,10 +107,19 @@ test('rejects with AbortError if AbortSignal is already aborted', async () => {
 	assert.ok(end() < 30);
 });
 
-test('returns a promise that is resolved in a random range of time', async () => {
-	const end = timeSpan();
-	await rangeDelay(50, 150);
-	assert.ok(inRange(end(), {start: 30, end: 170}), 'is delayed');
+test('returns a promise that is resolved in a random range of time', async t => {
+	t.mock.timers.enable();
+
+	const delayPromise = rangeDelay(50, 150);
+	const state = trackResolution(delayPromise);
+
+	t.mock.timers.tick(49);
+	await flushMicrotasks();
+	assert.strictEqual(state.isResolved, false);
+
+	t.mock.timers.tick(101);
+	await flushMicrotasks();
+	assert.strictEqual(state.isResolved, true);
 });
 
 test('can create a new instance with fixed timeout methods', async () => {
