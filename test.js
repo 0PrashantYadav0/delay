@@ -51,19 +51,29 @@ test('resolution can be aborted with an AbortSignal', async () => {
 });
 
 test('resolution can be aborted with an AbortSignal if a value is passed', async () => {
-	const end = timeSpan();
+	const scheduled = [];
+	const cleared = [];
 	const abortController = new AbortController();
 
-	setTimeout(() => {
-		abortController.abort();
-	}, 1);
+	const custom = createDelay({
+		clearTimeout(handle) {
+			cleared.push(handle);
+		},
 
-	await assert.rejects(
-		delay(1000, {value: 123, signal: abortController.signal}),
-		{name: 'AbortError'},
-	);
+		setTimeout() {
+			const handle = Symbol('handle');
+			scheduled.push(handle);
+			return handle;
+		},
+	});
 
-	assert.ok(end() < 30);
+	const delayPromise = custom(1000, {value: 123, signal: abortController.signal});
+	abortController.abort();
+
+	await assert.rejects(delayPromise, {name: 'AbortError'});
+
+	assert.strictEqual(scheduled.length, 1);
+	assert.deepStrictEqual(cleared, scheduled);
 });
 
 test('rejects with AbortError if AbortSignal is already aborted', async () => {
